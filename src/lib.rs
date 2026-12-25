@@ -242,12 +242,9 @@ pub fn conditional_entropy(joint: &JointDistribution) -> f64 {
 /// Calculate joint entropy H(A, B).
 pub fn joint_entropy(joint: &JointDistribution) -> f64 {
     let mut h = 0.0;
-    for i in 0..3 {
-        for j in 0..3 {
-            let p = joint.probs[i][j];
-            if p > 0.0 {
-                h -= p * p.log2();
-            }
+    for &p in joint.probs.iter().flatten() {
+        if p > 0.0 {
+            h -= p * p.log2();
         }
     }
     h
