@@ -37,7 +37,8 @@ impl TernaryDistribution {
     /// Create from explicit probabilities.
     pub fn new(p_pos: f64, p_neg: f64, p_neu: f64) -> Option<Self> {
         let sum = p_pos + p_neg + p_neu;
-        if sum <= 0.0 || (sum - 1.0).abs() > 1e-10 {
+        // NaN fails every comparison, so ask for finite first.
+        if !sum.is_finite() || sum <= 0.0 || (sum - 1.0).abs() > 1e-10 {
             return None;
         }
         if p_pos < 0.0 || p_neg < 0.0 || p_neu < 0.0 {
@@ -167,7 +168,7 @@ impl JointDistribution {
     /// within a tolerance of 1e-10 (consistent with `TernaryDistribution::new`).
     pub fn new(probs: [[f64; 3]; 3]) -> Option<Self> {
         let sum: f64 = probs.iter().flat_map(|r| r.iter()).sum();
-        if (sum - 1.0).abs() > 1e-10 {
+        if !sum.is_finite() || (sum - 1.0).abs() > 1e-10 {
             return None;
         }
         if probs.iter().flat_map(|r| r.iter()).any(|&p| p < 0.0) {
@@ -260,39 +261,44 @@ pub fn mutual_information(joint: &JointDistribution) -> f64 {
     ha + hb - hab
 }
 
-/// Calculate KL divergence D_KL(P || Q).
+/// Calculate KL divergence D_KL(P || Q) in bits.
+///
+/// `f64::INFINITY` if P puts mass on an outcome where Q has none.
 pub fn kl_divergence(p: &TernaryDistribution, q: &TernaryDistribution) -> f64 {
     let mut d = 0.0;
     for i in 0..3 {
         let pi = p.probs[i];
         let qi = q.probs[i];
-        if pi > 0.0 && qi > 0.0 {
-            d += pi * (pi / qi).log2();
+        if pi > 0.0 {
+            // A difference of logs: `pi / qi` can overflow for a tiny `qi`.
+            d += pi * (pi.log2() - qi.log2());
         }
     }
-    d
+    d.max(0.0) // rounding can leave -1e-17
 }
 
 /// Calculate Jensen-Shannon divergence.
 pub fn js_divergence(p: &TernaryDistribution, q: &TernaryDistribution) -> f64 {
-    let m = TernaryDistribution {
-        probs: [
-            (p.probs[0] + q.probs[0]) / 2.0,
-            (p.probs[1] + q.probs[1]) / 2.0,
-            (p.probs[2] + q.probs[2]) / 2.0,
-        ],
+    let m = [0, 1, 2].map(|i| (p.probs[i] + q.probs[i]) / 2.0);
+    let half = |x: &TernaryDistribution| -> f64 {
+        (0..3)
+            // `m` is zero beside a positive `x` only by underflow.
+            .filter(|&i| x.probs[i] > 0.0 && m[i] > 0.0)
+            .map(|i| x.probs[i] * (x.probs[i].log2() - m[i].log2()))
+            .sum()
     };
-    (kl_divergence(p, &m) + kl_divergence(q, &m)) / 2.0
+    ((half(p) + half(q)) / 2.0).max(0.0)
 }
 
-/// Calculate cross-entropy H(P, Q).
+/// Calculate cross-entropy H(P, Q) in bits.
+///
+/// `f64::INFINITY` if P puts mass on an outcome where Q has none.
 pub fn cross_entropy(p: &TernaryDistribution, q: &TernaryDistribution) -> f64 {
     let mut h = 0.0;
     for i in 0..3 {
         let pi = p.probs[i];
-        let qi = q.probs[i];
-        if pi > 0.0 && qi > 0.0 {
-            h -= pi * qi.log2();
+        if pi > 0.0 {
+            h -= pi * q.probs[i].log2();
         }
     }
     h
@@ -575,16 +581,10 @@ mod tests {
     }
 
     #[test]
-    fn test_kl_divergence_skips_zero_q_terms() {
-        // P has mass where Q is zero. Standard def is +inf, but the documented
-        // implementation skips those terms and returns a finite partial sum.
+    fn test_kl_divergence_zero_q_is_infinite() {
         let p = TernaryDistribution::new(0.5, 0.5, 0.0).unwrap();
         let q = TernaryDistribution::new(0.0, 0.5, 0.5).unwrap();
-        let kl = kl_divergence(&p, &q);
-        // Only the shared Positive-vs... none; only index 1 overlaps:
-        // 0.5 * log2(0.5/0.5) = 0.0
-        assert!(kl.is_finite());
-        assert!((kl - 0.0).abs() < 1e-12);
+        assert_eq!(kl_divergence(&p, &q), f64::INFINITY);
     }
 
     // ---- Numerical verification against known-correct results ----
