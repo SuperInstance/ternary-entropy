@@ -81,7 +81,7 @@ println!("Entropy over windows of 3: {:?}", trace);
 
 **Joint distributions.** `JointDistribution::from_pairs` builds a 3×3 contingency table from observed (A, B) pairs. Marginals are computed by summing rows or columns. Conditional probabilities P(B|A) divide the joint cell by the marginal of A.
 
-**Divergences.** KL divergence skips terms where either P or Q is zero (convention: 0·log(0) = 0). Jensen-Shannon uses the midpoint distribution M = (P+Q)/2 and averages KL(P‖M) and KL(Q‖M) — note the direction: the data distribution points *into* the midpoint, which is what keeps the result always finite (M is non-zero wherever P or Q is).
+**Divergences.** KL divergence and cross-entropy skip terms where P is zero (convention: 0·log(0) = 0). Where P is positive and Q is zero they return infinity. Jensen-Shannon uses the midpoint distribution M = (P+Q)/2 and averages KL(P‖M) and KL(Q‖M) — note the direction: the data distribution points *into* the midpoint, which is what keeps the result always finite (M is non-zero wherever P or Q is).
 
 **Sliding entropy.** Applies a fixed-size window across the sequence and computes entropy at each position. Returns one value per window position.
 
@@ -89,7 +89,7 @@ println!("Entropy over windows of 3: {:?}", trace);
 
 ## Known Limitations
 
-- **No smoothing or Laplace correction.** When building distributions from sparse data (few observations), zero-probability entries can make KL divergence undefined (returns a partial sum, skipping those terms). If you need smoothed estimates, pre-process your counts before constructing distributions.
+- **No smoothing or Laplace correction.** When building distributions from sparse data (few observations), zero-probability entries in Q make KL divergence and cross-entropy infinite. If you need smoothed estimates, pre-process your counts before constructing distributions.
 - **Floating-point precision.** Equality checks on probabilities use a tolerance of 1e-10. Very small probabilities (< 1e-15) may suffer from underflow in log computations.
 - **Sliding window is O(n·w).** Each window recomputes the distribution from scratch. For large sequences with large windows, this could be optimized with incremental updates, but it isn't yet.
 
@@ -101,7 +101,7 @@ println!("Entropy over windows of 3: {:?}", trace);
 
 ## Ecosystem Context
 
-This is a standalone analysis crate with no dependencies on other ternary crates. It is typically used downstream by `ternary-metrics` (for reporting) and `ternary-scoring` (for incorporating information-theoretic measures into strategy rankings).
+This is a standalone analysis crate with no dependencies on other ternary crates. No published crate depends on it yet.
 
 ## License
 
