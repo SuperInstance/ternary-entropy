@@ -1,116 +1,204 @@
-# ternary-entropy: Information-theoretic measures for three-valued distributions
+# ternary-entropy — how settled is a three-valued signal?
 
-Shannon entropy, conditional entropy, mutual information, KL divergence, and sliding-window analysis over probability distributions whose outcomes are positive (+1), negative (−1), or neutral (0).
+**Thesis.** A stream of `+1 / 0 / −1` decisions — buy/hold/sell,
+agree/neutral/disagree, accelerate/coast/brake — has a measurable
+amount of surprise in it, and that amount is not a vibe: it is Shannon
+entropy over a three-outcome alphabet, bounded by log₂(3) ≈ 1.585
+bits. This crate is that measurement, plus the standard companions
+(conditional entropy, mutual information, KL and Jensen–Shannon
+divergence, cross-entropy, sliding-window traces, a first-order
+entropy-rate estimate), with zero dependencies and
+`#![forbid(unsafe_code)]`.
 
-## Why This Exists
+## Why — the question, and the negative space
 
-When you model decisions as three-valued signals—buy/hold/sell, agree/neutral/disagree, accelerate/coast/brake—you need to answer questions like "how uncertain is this signal?" and "how much does knowing one signal tell me about another?" Standard binary entropy tools don't fit. This crate provides the full information-theory toolkit purpose-built for ternary distributions, including joint distributions, conditional entropy, and sliding-window entropy traces.
+The question: *is this signal actually deciding anything, and does
+knowing one signal tell me about another?* Binary entropy tools force
+you to collapse the neutral outcome into one of the poles, which
+throws away exactly the state ternary systems exist to represent —
+the abstention, the hold, the "not yet".
 
-## Core Concepts
+What this crate is **not**: it does not estimate distributions with
+smoothing or priors (plug-in frequencies only — see Limitations), it
+does not do Bayesian inference over ternary variables
+(`ternary-bayesian`), compression (`ternary-compression`,
+`entropy-codec`), or general-alphabet information theory
+(`entropy-estimators`, `harmonic-entropy`). Its `Ternary` enum is its
+own; it does not import `ternary-core`/`ternary-types` — map values
+at the seam.
 
-- **Ternary** — A value that is `Positive` (+1), `Negative` (−1), or `Neutral` (0). Not a boolean; not a float. Three states.
-- **TernaryDistribution** — A probability distribution over the three ternary values. Stores `[P(Positive), P(Negative), P(Neutral)]`. Sum must equal 1.0.
-- **Shannon entropy** — A measure of unpredictability. For a ternary distribution, it ranges from 0 (completely deterministic) to log₂(3) ≈ 1.585 bits (uniform).
-- **JointDistribution** — A 3×3 probability table for pairs of ternary variables. Used to compute how two signals relate.
-- **Conditional entropy H(B|A)** — How uncertain B remains after you know A. If H(B|A) = 0, then A completely determines B.
-- **Mutual information I(A;B)** — How many bits of information A and B share. Zero means they're independent.
-- **KL divergence D_KL(P‖Q)** — How different distribution P is from Q, measured in bits. Not symmetric; P is the "true" distribution, Q is the "model."
-- **Jensen-Shannon divergence** — A symmetric, smoothed version of KL divergence. Always finite. Bounded by 1 bit (log₂ 2); this bound is independent of alphabet size.
-- **Entropy rate** — The per-symbol uncertainty of a sequence, computed from conditional entropy of consecutive pairs.
+## Theory, stated properly
 
-## Quick Start
+For a distribution `P = (p₊, p₋, p₀)` over {Positive, Negative,
+Neutral}:
+
+- **Entropy** `H(P) = −Σ p·log₂ p` bits, with the convention
+  `0·log 0 = 0`. Range: 0 (deterministic) to log₂(3) ≈ 1.584963
+  (uniform). `normalized_entropy = H / log₂(3)` rescales to [0, 1].
+- **Joint / conditional / mutual information.** For paired variables
+  with 3×3 joint table: `H(A,B)` is entropy of the table as a
+  9-outcome distribution; `H(B|A) = Σₐ P(a)·H(B|A=a)`;
+  `I(A;B) = H(A) + H(B) − H(A,B) ≥ 0`, zero iff independent (up to
+  floating-point rounding — the code does not clamp `I` at zero, so
+  a value like −1e−17 on independent data is rounding, not signal).
+- **KL divergence** `D(P‖Q) = Σ p·log₂(p/q)` bits: asymmetric,
+  `≥ 0`, zero iff `P = Q`, and `+∞` when `P` puts mass where `Q`
+  has none. The code computes it as `Σ p·(log₂p − log₂q)` (a
+  difference of logs, so a tiny `q` cannot overflow a ratio) and
+  clamps tiny negative rounding residue to 0.
+- **Cross-entropy** `H(P,Q) = −Σ p·log₂ q = H(P) + D(P‖Q)`, likewise
+  `+∞` on unsupported mass.
+- **Jensen–Shannon divergence**
+  `JS(P,Q) = ½D(P‖M) + ½D(Q‖M)`, `M = (P+Q)/2`: symmetric, always
+  finite (M is positive wherever P or Q is), bounded by 1 bit
+  regardless of alphabet size.
+- **Entropy rate, honestly labelled.** `entropy_rate(seq)` is
+  `H(Xₜ | Xₜ₋₁)` estimated from consecutive pairs — the first-order
+  Markov estimate of per-symbol uncertainty. The true entropy rate
+  of a process is a limit over longer contexts; this is the
+  one-step approximation, useful for "is the sequence settling?"
+  and not a proof about the generating process. Sequences shorter
+  than 2 return 0.0.
+- **Sliding entropy** recomputes plug-in entropy per window:
+  O(n·w) time, one value per window position, empty result when
+  `window_size == 0` or exceeds the sequence length.
+
+### Worked example, with numbers
+
+Sequence `+, +, −, 0, +` gives counts (3, 1, 1), so
+`P = (0.6, 0.2, 0.2)`:
+
+- `H = −[0.6·log₂0.6 + 0.2·log₂0.2 + 0.2·log₂0.2] = 1.370951` bits
+- normalized: `1.370951 / 1.584963 = 0.864974`
+- `D(P‖uniform) = log₂3 − H = 0.214012` bits (identity worth
+  knowing: divergence from uniform is exactly the entropy deficit)
+- sliding windows of 3 — `(+,+,−)`, `(+,−,0)`, `(−,0,+)` — have
+  entropies `0.918296`, `1.584963`, `1.584963`: the trace shows the
+  signal going from leaning-positive to maximally unsettled.
+
+These numbers are asserted in the doctest below, not just printed.
+
+## Install and use
 
 ```toml
-# Cargo.toml
 [dependencies]
 ternary-entropy = "0.1"
 ```
 
+Every `rust` block in this README is a doctest
+(`#[doc = include_str!("../README.md")]`):
+
 ```rust
 use ternary_entropy::*;
 
-// Build a distribution from observed data
 let seq = vec![
     Ternary::Positive, Ternary::Positive, Ternary::Negative,
     Ternary::Neutral, Ternary::Positive,
 ];
 let dist = TernaryDistribution::from_sequence(&seq);
+assert_eq!(dist.probs(), &[0.6, 0.2, 0.2]);
 
-// How uncertain is this signal?
 let h = shannon_entropy(&dist);
-println!("Entropy: {:.3} bits (max: {:.3})", h, max_entropy());
+assert!((h - 1.370951).abs() < 1e-6, "H = {h}");
+assert!((max_entropy() - 1.584963).abs() < 1e-6);
+assert!((normalized_entropy(&dist) - 0.864974).abs() < 1e-6);
 
-// Normalized to 0..1 for comparison across contexts
-let norm = normalized_entropy(&dist);
-println!("Normalized: {:.3}", norm);
-
-// Compare two distributions
 let uniform = TernaryDistribution::uniform();
-let kl = kl_divergence(&dist, &uniform);
-println!("KL divergence from uniform: {:.3} bits", kl);
+assert!((kl_divergence(&dist, &uniform) - 0.214012).abs() < 1e-6);
+// Cross-entropy splits as H(P) + D(P||Q).
+assert!((cross_entropy(&dist, &uniform) - (h + 0.214012)).abs() < 1e-6);
+// JS is symmetric and bounded by 1 bit.
+assert!((js_divergence(&dist, &uniform) - js_divergence(&uniform, &dist)).abs() < 1e-12);
+assert!(js_divergence(&dist, &uniform) <= 1.0);
 
-// Sliding-window entropy trace
 let trace = sliding_entropy(&seq, 3);
-println!("Entropy over windows of 3: {:?}", trace);
+assert_eq!(trace.len(), 3);
+assert!((trace[0] - 0.918296).abs() < 1e-6);
+assert!((trace[1] - max_entropy()).abs() < 1e-12);
+
+// Constructors refuse invalid distributions instead of normalizing silently.
+assert!(TernaryDistribution::new(0.5, 0.5, 0.5).is_none()); // sums to 1.5
+assert!(TernaryDistribution::new(0.6, 0.2, 0.2).is_some());
 ```
 
-## API Overview
+## API guide
 
-| Type / Function | What it is |
+| Item | Meaning |
 |---|---|
-| `Ternary` | Enum: `Positive`, `Negative`, `Neutral` |
-| `TernaryDistribution` | Probability distribution over the three values |
-| `JointDistribution` | 3×3 joint probability table for pairs |
-| `shannon_entropy` | H(X) in bits |
-| `max_entropy` | log₂(3) ≈ 1.585 bits |
-| `normalized_entropy` | H(X) / log₂(3), in range [0, 1] |
-| `conditional_entropy` | H(B\|A) from a joint distribution |
-| `joint_entropy` | H(A, B) from a joint distribution |
-| `mutual_information` | I(A; B) = H(A) + H(B) − H(A, B) |
-| `kl_divergence` | D_KL(P\|Q), asymmetric, in bits |
-| `js_divergence` | Symmetric divergence, always finite |
-| `cross_entropy` | H(P, Q) = −Σ P(x) log₂ Q(x) |
-| `sliding_entropy` | Entropy computed over rolling windows |
-| `entropy_rate` | Per-symbol uncertainty from sequential data |
+| `Ternary::{Positive, Negative, Neutral}` | The outcome; `value()` → `1 / −1 / 0`, `all()` → the three |
+| `TernaryDistribution::new(p₊, p₋, p₀) -> Option<_>` | `None` unless finite, non-negative, sums to 1 within 1e−10 |
+| `::uniform()`, `::from_sequence(&[Ternary])` | Uniform; plug-in frequencies (empty sequence → uniform) |
+| `prob(t)`, `probs() -> &[f64; 3]`, `is_valid()` | Accessors; order is `[Positive, Negative, Neutral]` |
+| `shannon_entropy`, `max_entropy`, `normalized_entropy` | H in bits; log₂3; H/log₂3 |
+| `JointDistribution::from_pairs`, `::new([[f64;3];3]) -> Option<_>` | 3×3 table `[first][second]`; empty pairs → all-zero table (guard yourself) |
+| `marginal_first/second`, `joint_prob`, `conditional_prob` | Marginals and `P(B\|A)` (0.0 when `P(A) = 0`) |
+| `joint_entropy`, `conditional_entropy`, `mutual_information` | H(A,B); H(B\|A); I(A;B) |
+| `kl_divergence`, `cross_entropy`, `js_divergence` | Bits; KL/cross `+∞` on unsupported mass; JS finite, ≤ 1 |
+| `sliding_entropy(seq, w)`, `entropy_rate(seq)` | Window trace; first-order H(Xₜ\|Xₜ₋₁) estimate |
 
-## How It Works
+Complexity: distribution measures are O(1) (three outcomes);
+`from_sequence`/`from_pairs` are O(n); `sliding_entropy` is O(n·w).
 
-**Distribution construction.** `TernaryDistribution::from_sequence` counts occurrences of each ternary value and normalizes by the total. An empty sequence defaults to uniform `[⅓, ⅓, ⅓]`. `TernaryDistribution::new` validates that probabilities sum to 1.0 within a tolerance of 1e-10.
+## Honest limitations
 
-**Entropy calculation.** Shannon entropy uses the standard formula H = −Σ p(x) log₂ p(x), skipping zero-probability terms to avoid −0·log(0).
+- **Plug-in estimates only.** No Laplace/add-α smoothing, no
+  bias correction (plug-in entropy is biased low on small samples),
+  no confidence intervals. Sparse data ⇒ zeros in Q ⇒ infinite KL /
+  cross-entropy, by design and documented, but you must smooth
+  upstream if that is not what you want.
+- **Empty-input conventions differ by type**: empty sequence →
+  uniform distribution; empty pairs → all-zero joint table whose
+  marginals are invalid. Both are documented in rustdoc; neither
+  panics.
+- **`entropy_rate` is first-order only** (see Theory). Longer-memory
+  structure is invisible to it.
+- **Floating point**: validity tolerance 1e−10; probabilities below
+  ~1e−15 lose precision in logs. `mutual_information` is not clamped
+  at zero.
+- No streaming/incremental updates; sliding windows recompute.
 
-**Joint distributions.** `JointDistribution::from_pairs` builds a 3×3 contingency table from observed (A, B) pairs. Marginals are computed by summing rows or columns. Conditional probabilities P(B|A) divide the joint cell by the marginal of A.
+## Near-miss routing — if this is not quite it
 
-**Divergences.** KL divergence and cross-entropy skip terms where P is zero (convention: 0·log(0) = 0). Where P is positive and Q is zero they return infinity. Jensen-Shannon uses the midpoint distribution M = (P+Q)/2 and averages KL(P‖M) and KL(Q‖M) — note the direction: the data distribution points *into* the midpoint, which is what keeps the result always finite (M is non-zero wherever P or Q is).
+| You actually need… | Go to |
+|---|---|
+| Entropy of arbitrary alphabets / estimators with bias correction | `entropy-estimators` |
+| Entropy as a coding budget (Huffman/LZ choice) | `entropy-codec`, `harmonic-entropy` |
+| Bayesian inference over ternary variables | `ternary-bayesian` |
+| Compressing ternary sequences | `ternary-compression` |
+| The trit type itself, logic, agreement | `ternary-core`, `ternary-types` |
+| Is this sequence predictable / peek-proof monitoring | `e-process`, `seqe-guard` |
 
-**Sliding entropy.** Applies a fixed-size window across the sequence and computes entropy at each position. Returns one value per window position.
+## What also goes with
 
-**Entropy rate.** Computes the conditional entropy H(X_t | X_{t−1}) from consecutive pairs, giving the per-step unpredictability of the sequence.
+- `ternary-core` / `ternary-types` — produce the trits; this crate
+  measures their settledness (map `True→Positive`, `False→Negative`,
+  `Neutral/Unknown→Neutral` at the seam).
+- `deadband-filter` — gate a continuous signal into ternary events,
+  then watch `sliding_entropy` for regime change.
+- `conservation-core` — pair an entropy trace with a conservation
+  audit when a pipeline must account for both information and mass.
 
-## Known Limitations
+## Help improve this
 
-- **No smoothing or Laplace correction.** When building distributions from sparse data (few observations), zero-probability entries in Q make KL divergence and cross-entropy infinite. If you need smoothed estimates, pre-process your counts before constructing distributions.
-- **Floating-point precision.** Equality checks on probabilities use a tolerance of 1e-10. Very small probabilities (< 1e-15) may suffer from underflow in log computations.
-- **Sliding window is O(n·w).** Each window recomputes the distribution from scratch. For large sequences with large windows, this could be optimized with incremental updates, but it isn't yet.
+Well-scoped, welcome contributions: add-α smoothing as an explicit
+opt-in constructor, Miller–Madow or jackknife bias correction with
+the estimator named in the API, an O(n) incremental sliding window,
+clamping/documenting `mutual_information` rounding, and unifying the
+empty-input conventions. If a number in this README ever disagrees
+with the code, file it with the smallest sequence that shows it —
+the doctest above is the contract.
 
-## Use Cases
+## References
 
-- **Trading signal analysis.** Compute the entropy of buy/sell/hold signals over time. Rising entropy indicates increasing market uncertainty. Mutual information between two indicators reveals redundant vs. complementary signals.
-- **Survey response profiling.** Analyze agree/neutral/disagree distributions across demographics. KL divergence quantifies how different one group's opinion distribution is from another's.
-- **Agent strategy evaluation.** Track the entropy rate of an agent's ternary decisions. A decreasing entropy rate indicates the agent is settling into a predictable pattern.
-
-## Ecosystem Context
-
-This is a standalone analysis crate with no dependencies on other ternary crates. No published crate depends on it yet.
+- Shannon, C. E. "A Mathematical Theory of Communication,"
+  *Bell System Technical Journal*, 1948 — entropy, conditional
+  entropy, entropy rate.
+- Cover, T. M. & Thomas, J. A. *Elements of Information Theory*,
+  2nd ed., Wiley, 2006 — KL/JS divergence, mutual information,
+  plug-in estimation pitfalls.
+- Lin, J. "Divergence Measures Based on the Shannon Entropy,"
+  *IEEE Trans. Information Theory*, 1991 — Jensen–Shannon.
 
 ## License
 
 MIT
-
-## See Also
-- **ternary-complexity** — related
-- **ternary-mutual-info** — related
-- **ternary-chaos** — related
-- **ternary-energy** — related
-- **ternary-information** — related
-
